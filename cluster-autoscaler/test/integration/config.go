@@ -17,9 +17,10 @@ limitations under the License.
 package integration
 
 import (
+	"time"
+
 	"k8s.io/autoscaler/cluster-autoscaler/config"
 	"k8s.io/autoscaler/cluster-autoscaler/estimator"
-	"time"
 )
 
 // DefaultAutoscalingOptions provides the baseline configuration for all tests.
@@ -96,6 +97,13 @@ func WithCloudProviderName(name string) AutoscalingOptionOverride {
 	}
 }
 
+// WithMaxNodeGroupBinpackingDuration sets the maximum ng binpacking duration.
+func WithMaxNodeGroupBinpackingDuration(d time.Duration) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.MaxNodeGroupBinpackingDuration = d
+	}
+}
+
 // WithScaleDownUnneededTime sets the scale down unneeded time option.
 func WithScaleDownUnneededTime(d time.Duration) AutoscalingOptionOverride {
 	return func(o *config.AutoscalingOptions) {
@@ -103,9 +111,65 @@ func WithScaleDownUnneededTime(d time.Duration) AutoscalingOptionOverride {
 	}
 }
 
+// WithForceDeleteLongUnregisteredNodes sets the force delete long unregistered nodes option.
+func WithForceDeleteLongUnregisteredNodes(b bool) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.ForceDeleteLongUnregisteredNodes = b
+	}
+}
+
 // WithProvisioningRequestEnabled enables ProvisioningRequest support.
 func WithProvisioningRequestEnabled() AutoscalingOptionOverride {
 	return func(o *config.AutoscalingOptions) {
 		o.ProvisioningRequestEnabled = true
+	}
+}
+
+// WithScaleDownDelayAfterAdd sets the scale down delay after add option.
+func WithScaleDownDelayAfterAdd(d time.Duration) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.ScaleDownDelayAfterAdd = d
+	}
+}
+
+// WithScaleDownDelayAfterDelete sets the scale down delay after delete option.
+func WithScaleDownDelayAfterDelete(d time.Duration) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.ScaleDownDelayAfterDelete = d
+	}
+}
+
+// WithScaleDownDelayAfterFailure sets the scale down delay after failure option.
+func WithScaleDownDelayAfterFailure(d time.Duration) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.ScaleDownDelayAfterFailure = d
+	}
+}
+
+// WithMaxCoresTotal sets the maximum total cores.
+func WithMaxCoresTotal(n int64) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.MaxCoresTotal = n
+	}
+}
+
+// WithMaxScaleDownParallelism sets the maximum scale down parallelism.
+func WithMaxScaleDownParallelism(sdp int) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.MaxScaleDownParallelism = sdp
+	}
+}
+
+// WithMaxDrainParallelism sets the maximum drain parallelism.
+func WithMaxDrainParallelism(dp int) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.MaxDrainParallelism = dp
+	}
+}
+
+// WithExpendablePodsPriorityCutoff sets the priority cutoff to expandable pods.
+func WithExpendablePodsPriorityCutoff(dp int) AutoscalingOptionOverride {
+	return func(o *config.AutoscalingOptions) {
+		o.ExpendablePodsPriorityCutoff = dp
 	}
 }
