@@ -48,6 +48,7 @@ import (
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/routines"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/target"
 	controllerfetcher "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/target/controller_fetcher"
+	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/utils/limits"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/utils/metrics"
 	metrics_quality "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/utils/metrics/quality"
 	metrics_recommender "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/utils/metrics/recommender"
@@ -298,14 +299,19 @@ func run(ctx context.Context, healthCheck *metrics.HealthCheck, commonFlag *comm
 	}
 }
 
-func initGlobalMaxAllowed() corev1.ResourceList {
-	result := make(corev1.ResourceList)
-	if !config.MaxAllowedCPU.IsZero() {
-		result[corev1.ResourceCPU] = config.MaxAllowedCPU.Quantity
-	}
-	if !config.MaxAllowedMemory.IsZero() {
-		result[corev1.ResourceMemory] = config.MaxAllowedMemory.Quantity
+func initGlobalMaxAllowed() limits.GlobalMaxAllowed {
+	result := limits.GlobalMaxAllowed{}
+
+	if !config.ContainerMaxAllowedCPU.IsZero() || !config.ContainerMaxAllowedMemory.IsZero() {
+		result.Container = corev1.ResourceList{}
+		result.Container[corev1.ResourceCPU] = config.ContainerMaxAllowedCPU.Quantity
+		result.Container[corev1.ResourceMemory] = config.ContainerMaxAllowedMemory.Quantity
 	}
 
+	if !config.PodMaxAllowedCPU.IsZero() || !config.PodMaxAllowedMemory.IsZero() {
+		result.Pod = corev1.ResourceList{}
+		result.Pod[corev1.ResourceCPU] = config.PodMaxAllowedCPU.Quantity
+		result.Pod[corev1.ResourceMemory] = config.PodMaxAllowedMemory.Quantity
+	}
 	return result
 }

@@ -709,3 +709,244 @@ func TestPodHasCPUBoostInProgressAnnotation(t *testing.T) {
 		})
 	}
 }
+
+func TestDetermineManagedContainers(t *testing.T) {
+	podScalingModeAuto := vpa_types.PodScalingModeAuto
+	containerScalingModeAuto := vpa_types.ContainerScalingModeAuto
+	containerScalingModeRecsOnly := vpa_types.ContainerScalingModeRecsOnly
+	status := vpa_types.VerticalPodAutoscalerStatus{
+		Recommendation: &vpa_types.RecommendedPodResources{
+			ContainerRecommendations: []vpa_types.RecommendedContainerResources{
+				test.Recommendation().WithContainer("c1").GetContainerResources(),
+				test.Recommendation().WithContainer("c2").GetContainerResources(),
+				test.Recommendation().WithContainer("c3").GetContainerResources(),
+			},
+		},
+	}
+	tests := []struct {
+		name               string
+		vpa                *vpa_types.VerticalPodAutoscaler
+		expectedContainers []string
+	}{
+		{
+			name: "only pod level scaling is set", // i.e. by default all containers mode is auto
+			vpa: &vpa_types.VerticalPodAutoscaler{
+				Spec: vpa_types.VerticalPodAutoscalerSpec{
+					ResourcePolicy: &vpa_types.PodResourcePolicy{
+						PodPolicies: &vpa_types.PodResourcePolicies{
+							Mode: &podScalingModeAuto,
+						},
+					},
+				},
+				Status: status,
+			},
+			expectedContainers: []string{"c1", "c2", "c3"},
+		},
+		{
+			name: "pod level scaling is set and one container is in auto mode",
+			vpa: &vpa_types.VerticalPodAutoscaler{
+				Spec: vpa_types.VerticalPodAutoscalerSpec{
+					ResourcePolicy: &vpa_types.PodResourcePolicy{
+						ContainerPolicies: []vpa_types.ContainerResourcePolicy{
+							{
+								ContainerName: "c1",
+								Mode:          &containerScalingModeAuto,
+							},
+							{
+								ContainerName: "*",
+								Mode:          &containerScalingModeRecsOnly,
+							},
+						},
+						PodPolicies: &vpa_types.PodResourcePolicies{
+							Mode: &podScalingModeAuto,
+						},
+					},
+				},
+				Status: status,
+			},
+			expectedContainers: []string{"c1"},
+		},
+		{
+			name: "pod level scaling is set and all containers are in recommendation only mode",
+			vpa: &vpa_types.VerticalPodAutoscaler{
+				Spec: vpa_types.VerticalPodAutoscalerSpec{
+					ResourcePolicy: &vpa_types.PodResourcePolicy{
+						ContainerPolicies: []vpa_types.ContainerResourcePolicy{
+							{
+								ContainerName: "*",
+								Mode:          &containerScalingModeRecsOnly,
+							},
+						},
+						PodPolicies: &vpa_types.PodResourcePolicies{
+							Mode: &podScalingModeAuto,
+						},
+					},
+				},
+				Status: status,
+			},
+			expectedContainers: []string{},
+		},
+		{
+			name: "pod level scaling is set and all containers are in auto mode",
+			vpa: &vpa_types.VerticalPodAutoscaler{
+				Spec: vpa_types.VerticalPodAutoscalerSpec{
+					ResourcePolicy: &vpa_types.PodResourcePolicy{
+						ContainerPolicies: []vpa_types.ContainerResourcePolicy{
+							{
+								ContainerName: "*",
+								Mode:          &containerScalingModeAuto,
+							},
+						},
+						PodPolicies: &vpa_types.PodResourcePolicies{
+							Mode: &podScalingModeAuto,
+						},
+					},
+				},
+				Status: status,
+			},
+			expectedContainers: []string{"c1", "c2", "c3"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actual := determineManagedContainers(tt.vpa)
+			assert.Equal(t, tt.expectedContainers, actual, "doesn't match")
+		})
+	}
+}
+
+func TestGetPodControlledValues(t *testing.T) {
+	requestsAndLimits := vpa_types.ContainerControlledValuesRequestsAndLimits
+	requestsOnly := vpa_types.ContainerControlledValuesRequestsOnly
+	for _, tc := range []struct {
+		name     string
+		policy   *vpa_types.PodResourcePolicy
+		expected vpa_types.ContainerControlledValues
+	}{
+		{
+			name:     "default pod level policy is RequestAndLimits",
+			policy:   nil,
+			expected: vpa_types.ContainerControlledValuesRequestsAndLimits,
+		},
+		{
+			name: "pod level policy should be RequestsAndLimits",
+			policy: &vpa_types.PodResourcePolicy{
+				PodPolicies: &vpa_types.PodResourcePolicies{
+					ControlledValues: &requestsAndLimits,
+				},
+			},
+			expected: vpa_types.ContainerControlledValuesRequestsAndLimits,
+		},
+		{
+			name: "pod level policy should be RequestsOnly",
+			policy: &vpa_types.PodResourcePolicy{
+				PodPolicies: &vpa_types.PodResourcePolicies{
+					ControlledValues: &requestsOnly,
+				},
+			},
+			expected: vpa_types.ContainerControlledValuesRequestsOnly,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := GetPodControlledValues(tc.policy)
+			assert.Equal(t, got, tc.expected)
+		})
+	}
+}
+
+func TestFilterContainerRecommendations(t *testing.T) {
+	tests := []struct {
+		name                          string
+		vpa                           *vpa_types.VerticalPodAutoscaler
+		expectedNumberOfContainerRecs int
+	}{
+		{
+			name: "Pod level scaling mode is disabled and all containers use Auto mode",
+			vpa: test.VerticalPodAutoscaler().
+				WithContainer("container1").
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container1").
+						WithTarget("1", "1").
+						GetContainerResources()).
+				WithContainer("container2").
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container2").
+						WithTarget("2", "2").
+						GetContainerResources()).
+				WithPodLevelTarget("10", "10").
+				Get(),
+			expectedNumberOfContainerRecs: 2,
+		},
+		{
+			name: "Pod level scaling mode is enabled and all containers use Auto mode",
+			vpa: test.VerticalPodAutoscaler().
+				WithContainer("container1").
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container1").
+						WithTarget("1", "1").
+						GetContainerResources()).
+				WithContainer("container2").
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container2").
+						WithTarget("2", "2").
+						GetContainerResources()).
+				WithPodLevelTarget("10", "10").
+				WithPodLevelScalingMode(vpa_types.PodScalingModeAuto).
+				Get(),
+			expectedNumberOfContainerRecs: 2,
+		},
+		{
+			name: "Pod level scaling mode is enabled and one container uses RecommendationOnly mode the other uses Auto mode",
+			vpa: test.VerticalPodAutoscaler().
+				WithContainer("container1").
+				WithScalingMode("container1", vpa_types.ContainerScalingModeRecsOnly).
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container1").
+						WithTarget("1", "1").
+						GetContainerResources()).
+				WithContainer("container2").
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container2").
+						WithTarget("2", "2").
+						GetContainerResources()).
+				WithPodLevelTarget("10", "10").
+				WithPodLevelScalingMode(vpa_types.PodScalingModeAuto).
+				Get(),
+			expectedNumberOfContainerRecs: 1,
+		},
+		{
+			name: "Pod level scaling mode is enabled and all containers use RecommendationOnly mode",
+			vpa: test.VerticalPodAutoscaler().
+				WithContainer("container1").
+				WithScalingMode("container1", vpa_types.ContainerScalingModeRecsOnly).
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container1").
+						WithTarget("1", "1").
+						GetContainerResources()).
+				WithContainer("container2").
+				WithScalingMode("container2", vpa_types.ContainerScalingModeRecsOnly).
+				AppendRecommendation(
+					test.Recommendation().
+						WithContainer("container2").
+						WithTarget("2", "2").
+						GetContainerResources()).
+				WithPodLevelTarget("10", "10").
+				WithPodLevelScalingMode(vpa_types.PodScalingModeAuto).
+				Get(),
+			expectedNumberOfContainerRecs: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actual := FilterContainerRecommendations(tt.vpa)
+			assert.Equal(t, tt.expectedNumberOfContainerRecs, len(actual), "doesn't match")
+		})
+	}
+}
