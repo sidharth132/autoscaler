@@ -17,16 +17,20 @@ limitations under the License.
 package snapshot
 
 import (
+	"errors"
+
 	schedulingapi "k8s.io/api/scheduling/v1alpha2"
+)
+
+var (
+	errorGettingPodGroup = errors.New("PodGroups with DRA resource claims are not supported for autoscaling")
 )
 
 type snapshotPodGroupLister struct {
 	snapshot *Snapshot
 }
 
-// TODO(DRA): Actually handle PodGroups
-//
-// Design: KEP-5729
+// TODO(DRA): Actually handle PodGroups, design: KEP-5729
 func (sl snapshotPodGroupLister) Get(namespace, podGroupName string) (*schedulingapi.PodGroup, error) {
-	return nil, nil
+	return nil, errorGettingPodGroup
 }
