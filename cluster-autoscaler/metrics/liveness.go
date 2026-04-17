@@ -31,6 +31,7 @@ type HealthCheck struct {
 	activityTimeout   time.Duration
 	successTimeout    time.Duration
 	checkTimeout      bool
+	startupComplete   bool
 }
 
 // NewHealthCheck builds new HealthCheck object with given timeout
@@ -82,6 +83,21 @@ func (hc *HealthCheck) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ServeStartupHTTP implements http.Handler interface to provide a startup-check endpoint
+func (hc *HealthCheck) ServeStartupHTTP(w http.ResponseWriter, r *http.Request) {
+	hc.mutex.Lock()
+	failedStartupCheck := hc.checkTimeout && !hc.startupComplete
+	hc.mutex.Unlock()
+
+	if failedStartupCheck {
+		w.WriteHeader(500)
+		w.Write([]byte(fmt.Sprintf("Error: startup is not complete")))
+	} else {
+		w.WriteHeader(200)
+		w.Write([]byte("OK"))
+	}
+}
+
 // UpdateLastActivity updates last time of activity
 func (hc *HealthCheck) UpdateLastActivity(timestamp time.Time) {
 	hc.mutex.Lock()
@@ -102,4 +118,5 @@ func (hc *HealthCheck) UpdateLastSuccessfulRun(timestamp time.Time) {
 	if timestamp.After(hc.lastActivity) {
 		hc.lastActivity = timestamp
 	}
+	hc.startupComplete = true
 }
