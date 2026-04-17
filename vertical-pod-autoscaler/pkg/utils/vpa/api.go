@@ -308,40 +308,12 @@ func CreateOrUpdateVpaCheckpoint(vpaCheckpointClient vpa_api.VerticalPodAutoscal
 	return nil
 }
 
-// IsPodReadyAndStartupBoostDurationPassed returns true if the pod is ready and all container startup boost durations have passed.
-// TODO(kamarabbas99): Instead of allowing the pod to be unboosted only after all containers have passed their boost duration, we
-// can allow unboosting as soon as any container has passed its boost duration. This will require changes in the
-// way we track unboost and unboosting logic in the updater.
-func IsPodReadyAndStartupBoostDurationPassed(pod *corev1.Pod, vpa *vpa_types.VerticalPodAutoscaler) bool {
-	if !PodHasCPUBoostInProgressAnnotation(pod) {
-		return false
-	}
+// GetExpiredStartupCPUBoostAnnotations returns the names of the containers that have passed their startup boost duration.
+func GetExpiredStartupCPUBoostAnnotations(pod *corev1.Pod, vpa *vpa_types.VerticalPodAutoscaler) []string {
+	var expiredAnnotations []string
 
 	if !podutil.IsPodReady(pod) {
-		return false
-	}
-
-	var maxBoostDuration int32
-	if vpa.Spec.StartupBoost != nil && vpa.Spec.StartupBoost.CPU != nil && vpa.Spec.StartupBoost.CPU.DurationSeconds != nil {
-		maxBoostDuration = *vpa.Spec.StartupBoost.CPU.DurationSeconds // Default to pod-level
-	}
-
-	if vpa.Spec.ResourcePolicy != nil {
-		for _, container := range pod.Spec.Containers {
-			crp := GetContainerResourcePolicy(container.Name, vpa.Spec.ResourcePolicy)
-
-			if crp == nil || crp.StartupBoost == nil || crp.StartupBoost.CPU == nil || crp.StartupBoost.CPU.DurationSeconds == nil {
-				continue
-			}
-
-			if *crp.StartupBoost.CPU.DurationSeconds > maxBoostDuration {
-				maxBoostDuration = *crp.StartupBoost.CPU.DurationSeconds
-			}
-		}
-	}
-
-	if maxBoostDuration == 0 {
-		return true
+		return expiredAnnotations
 	}
 
 	readyTime := time.Time{}
@@ -351,14 +323,43 @@ func IsPodReadyAndStartupBoostDurationPassed(pod *corev1.Pod, vpa *vpa_types.Ver
 			break
 		}
 	}
-	return time.Since(readyTime) > time.Duration(maxBoostDuration)*time.Second
+
+	for k := range pod.Annotations {
+		if containerName, found := strings.CutSuffix(k, annotations.StartupCPUBoostAnnotationSuffix); found {
+			boostDuration := getContainerCPUStartupBoostDuration(containerName, vpa)
+			if boostDuration == 0 || time.Since(readyTime) > time.Duration(boostDuration)*time.Second {
+				expiredAnnotations = append(expiredAnnotations, k)
+			}
+		}
+	}
+
+	return expiredAnnotations
 }
 
-// PodHasCPUBoostInProgressAnnotation returns true if the pod has the CPU boost annotation.
+func getContainerCPUStartupBoostDuration(containerName string, vpa *vpa_types.VerticalPodAutoscaler) int32 {
+	var boostDuration int32
+	if vpa.Spec.StartupBoost != nil && vpa.Spec.StartupBoost.CPU != nil && vpa.Spec.StartupBoost.CPU.DurationSeconds != nil {
+		boostDuration = *vpa.Spec.StartupBoost.CPU.DurationSeconds // Default to pod-level
+	}
+
+	if vpa.Spec.ResourcePolicy != nil {
+		crp := GetContainerResourcePolicy(containerName, vpa.Spec.ResourcePolicy)
+		if crp != nil && crp.StartupBoost != nil && crp.StartupBoost.CPU != nil && crp.StartupBoost.CPU.DurationSeconds != nil {
+			boostDuration = *crp.StartupBoost.CPU.DurationSeconds
+		}
+	}
+	return boostDuration
+}
+
+// PodHasCPUBoostInProgressAnnotation returns true if the pod has any CPU boost in progress annotation.
 func PodHasCPUBoostInProgressAnnotation(pod *corev1.Pod) bool {
 	if pod.Annotations == nil {
 		return false
 	}
-	_, found := pod.Annotations[annotations.StartupCPUBoostAnnotation]
-	return found
+	for k := range pod.Annotations {
+		if strings.HasSuffix(k, annotations.StartupCPUBoostAnnotationSuffix) {
+			return true
+		}
+	}
+	return false
 }
