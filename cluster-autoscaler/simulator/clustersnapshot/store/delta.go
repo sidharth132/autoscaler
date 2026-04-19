@@ -54,6 +54,7 @@ type DeltaSnapshotStore struct {
 
 type deltaSnapshotStoreNodeLister DeltaSnapshotStore
 type deltaSnapshotStoreStorageLister DeltaSnapshotStore
+type deltaSnapshotPodGroupStateLister DeltaSnapshotStore
 
 type internalDeltaSnapshotData struct {
 	baseData *internalDeltaSnapshotData
@@ -368,6 +369,13 @@ func (snapshot *deltaSnapshotStoreStorageLister) IsPVCUsedByPods(key string) boo
 	return (*DeltaSnapshotStore)(snapshot).IsPVCUsedByPods(key)
 }
 
+// Get returns pod group state by namespace and pod group name.
+//
+// TODO: Implement this when we start using PodGroups in the simulator.
+func (snapshot *deltaSnapshotPodGroupStateLister) Get(namespace string, podGroupName string) (schedulerinterface.PodGroupState, error) {
+	return nil, nil
+}
+
 func (snapshot *DeltaSnapshotStore) getNodeInfo(nodeName string) (schedulerinterface.NodeInfo, error) {
 	data := snapshot.data
 	node, found := data.getNodeInfo(nodeName)
@@ -385,6 +393,11 @@ func (snapshot *DeltaSnapshotStore) NodeInfos() schedulerinterface.NodeInfoListe
 // StorageInfos returns storage lister
 func (snapshot *DeltaSnapshotStore) StorageInfos() schedulerinterface.StorageInfoLister {
 	return (*deltaSnapshotStoreStorageLister)(snapshot)
+}
+
+// PodGroupStates returns pod group state lister.
+func (snapshot *DeltaSnapshotStore) PodGroupStates() schedulerinterface.PodGroupStateLister {
+	return (*deltaSnapshotPodGroupStateLister)(snapshot)
 }
 
 // NewDeltaSnapshotStore creates instances of DeltaSnapshotStore.

@@ -267,6 +267,7 @@ func (snapshot *BasicSnapshotStore) Clear() {
 
 type basicSnapshotStoreNodeLister BasicSnapshotStore
 type basicSnapshotStoreStorageLister BasicSnapshotStore
+type basicSnapshotStorePodGroupStateLister BasicSnapshotStore
 
 // NodeInfos exposes snapshot as NodeInfoLister.
 func (snapshot *BasicSnapshotStore) NodeInfos() schedulerinterface.NodeInfoLister {
@@ -276,6 +277,11 @@ func (snapshot *BasicSnapshotStore) NodeInfos() schedulerinterface.NodeInfoListe
 // StorageInfos exposes snapshot as StorageInfoLister.
 func (snapshot *BasicSnapshotStore) StorageInfos() schedulerinterface.StorageInfoLister {
 	return (*basicSnapshotStoreStorageLister)(snapshot)
+}
+
+// PodGroupStates exposes snapshot as PodGroupStateLister.
+func (snapshot *BasicSnapshotStore) PodGroupStates() schedulerinterface.PodGroupStateLister {
+	return (*basicSnapshotStorePodGroupStateLister)(snapshot)
 }
 
 // List returns the list of nodes in the snapshot.
@@ -301,4 +307,11 @@ func (snapshot *basicSnapshotStoreNodeLister) Get(nodeName string) (schedulerint
 // Returns the IsPVCUsedByPods in a given key.
 func (snapshot *basicSnapshotStoreStorageLister) IsPVCUsedByPods(key string) bool {
 	return (*BasicSnapshotStore)(snapshot).getInternalData().isPVCUsedByPods(key)
+}
+
+// Get returns pod group state by namespace and pod group name.
+//
+// TODO: Implement this when we start using PodGroups in the simulator.
+func (snapshot *basicSnapshotStorePodGroupStateLister) Get(namespace string, podGroupName string) (schedulerinterface.PodGroupState, error) {
+	return nil, nil
 }
