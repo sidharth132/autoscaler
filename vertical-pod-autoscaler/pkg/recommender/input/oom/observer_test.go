@@ -37,7 +37,7 @@ func init() {
 	utilruntime.Must(corev1.AddToScheme(scheme))
 }
 
-const pod1Yaml = `
+const runningPodYaml = `
 apiVersion: v1
 kind: Pod
 metadata:
@@ -52,10 +52,9 @@ spec:
 status:
   containerStatuses:
   - name: Name11
-    restartCount: 0
 `
 
-const pod2Yaml = `
+const oomPodYaml = `
 apiVersion: v1
 kind: Pod
 metadata:
@@ -70,8 +69,7 @@ spec:
 status:
   containerStatuses:
   - name: Name11
-    restartCount: 1
-    lastState:
+    state:
       terminated:
         finishedAt: 2018-02-23T13:38:48Z
         reason: OOMKilled
@@ -96,9 +94,9 @@ func newEvent(yaml string) (*corev1.Event, error) {
 }
 
 func TestOOMReceived(t *testing.T) {
-	p1, err := newPod(pod1Yaml)
+	p1, err := newPod(runningPodYaml)
 	assert.NoError(t, err)
-	p2, err := newPod(pod2Yaml)
+	p2, err := newPod(oomPodYaml)
 	assert.NoError(t, err)
 	timestamp, err := time.Parse(time.RFC3339, "2018-02-23T13:38:48Z")
 	assert.NoError(t, err)
@@ -126,14 +124,14 @@ func TestOOMReceived(t *testing.T) {
 			},
 		},
 		{
-			desc: "Old pod does not set memory requests",
-			oldPod: func() *corev1.Pod {
-				oldPod := p1.DeepCopy()
-				oldPod.Spec.Containers[0].Resources.Requests = nil
-				oldPod.Status.ContainerStatuses[0].Resources = nil
-				return oldPod
+			desc:   "New pod does not set memory requests",
+			oldPod: p1,
+			newPod: func() *corev1.Pod {
+				newPod := p2.DeepCopy()
+				newPod.Spec.Containers[0].Resources.Requests = nil
+				newPod.Status.ContainerStatuses[0].Resources = nil
+				return newPod
 			}(),
-			newPod: p2,
 			wantOOMInfo: OomInfo{
 				ContainerID: model.ContainerID{
 					ContainerName: "Name11",
@@ -147,17 +145,17 @@ func TestOOMReceived(t *testing.T) {
 			},
 		},
 		{
-			desc: "Old pod also set memory request in containerStatus, prefer info from containerStatus",
-			oldPod: func() *corev1.Pod {
-				oldPod := p1.DeepCopy()
-				oldPod.Status.ContainerStatuses[0].Resources = &corev1.ResourceRequirements{
+			desc:   "New pod also set memory request in containerStatus, prefer info from containerStatus",
+			oldPod: p1,
+			newPod: func() *corev1.Pod {
+				newPod := p2.DeepCopy()
+				newPod.Status.ContainerStatuses[0].Resources = &corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{
 						corev1.ResourceMemory: resource.MustParse("2048"),
 					},
 				}
-				return oldPod
+				return newPod
 			}(),
-			newPod: p2,
 			wantOOMInfo: OomInfo{
 				ContainerID: model.ContainerID{
 					ContainerName: "Name11",
@@ -181,18 +179,291 @@ func TestOOMReceived(t *testing.T) {
 	}
 }
 
-func TestMalformedPodReceived(t *testing.T) {
-	p1, err := newPod(pod1Yaml)
-	assert.NoError(t, err)
-	p2, err := newPod(pod2Yaml)
+func TestOOMReceivedPreviousOOM(t *testing.T) {
+	oldPodYaml := `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    restartCount: 0
+    state:
+      running:
+        startedAt: 2018-02-23T13:00:00Z
+`
+	newPodYaml := `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    restartCount: 1
+    state:
+      running:
+        startedAt: 2018-02-23T13:38:50Z
+    lastState:
+      terminated:
+        finishedAt: 2018-02-23T13:38:48Z
+        reason: OOMKilled
+`
+	timestamp, err := time.Parse(time.RFC3339, "2018-02-23T13:38:48Z")
 	assert.NoError(t, err)
 
-	// Malformed pod: restart count > 0, but last termination status is nil
-	p2.Status.ContainerStatuses[0].RestartCount = 1
-	p2.Status.ContainerStatuses[0].LastTerminationState.Terminated = nil
+	testCases := []struct {
+		desc        string
+		mutateOld   func(*corev1.Pod)
+		mutateNew   func(*corev1.Pod)
+		wantOOMInfo OomInfo
+	}{
+		{
+			desc: "OK",
+			wantOOMInfo: OomInfo{
+				ContainerID: model.ContainerID{
+					ContainerName: "Name11",
+					PodID: model.PodID{
+						Namespace: "mockNamespace",
+						PodName:   "Pod1",
+					},
+				},
+				Memory:    model.ResourceAmount(int64(1024)),
+				Timestamp: timestamp,
+			},
+		},
+		{
+			desc: "Resources are read from oldPod, not newPod",
+			mutateOld: func(pod *corev1.Pod) {
+				pod.Status.ContainerStatuses[0].Resources = &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceMemory: resource.MustParse("2048"),
+					},
+				}
+			},
+			mutateNew: func(pod *corev1.Pod) {
+				pod.Status.ContainerStatuses[0].Resources = &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceMemory: resource.MustParse("4096"),
+					},
+				}
+			},
+			wantOOMInfo: OomInfo{
+				ContainerID: model.ContainerID{
+					ContainerName: "Name11",
+					PodID: model.PodID{
+						Namespace: "mockNamespace",
+						PodName:   "Pod1",
+					},
+				},
+				Memory:    model.ResourceAmount(int64(2048)),
+				Timestamp: timestamp,
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			oldPod, err := newPod(oldPodYaml)
+			assert.NoError(t, err)
+			newPod, err := newPod(newPodYaml)
+			assert.NoError(t, err)
+			if tc.mutateOld != nil {
+				tc.mutateOld(oldPod)
+			}
+			if tc.mutateNew != nil {
+				tc.mutateNew(newPod)
+			}
+			observer := NewObserver()
+			observer.OnUpdate(oldPod, newPod)
+			info := <-observer.observedOomsChannel
+			assert.Equal(t, tc.wantOOMInfo, info)
+		})
+	}
+}
+
+func TestOOMReceivedFastRestart(t *testing.T) {
+	// Container went Terminated -> Terminated (OOMKilled) with RestartCount
+	// bumped, skipping the Running state entirely. This happens when the
+	// container fails very fast after restart.
+	oldPod, err := newPod(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    restartCount: 0
+    state:
+      terminated:
+        finishedAt: 2018-02-23T13:00:00Z
+        reason: Error
+`)
+	assert.NoError(t, err)
+	newPod, err := newPod(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    restartCount: 1
+    state:
+      terminated:
+        finishedAt: 2018-02-23T13:38:48Z
+        reason: OOMKilled
+`)
+	assert.NoError(t, err)
+	timestamp, err := time.Parse(time.RFC3339, "2018-02-23T13:38:48Z")
+	assert.NoError(t, err)
 
 	observer := NewObserver()
+	observer.OnUpdate(oldPod, newPod)
+	info := <-observer.observedOomsChannel
+	assert.Equal(t, OomInfo{
+		ContainerID: model.ContainerID{
+			ContainerName: "Name11",
+			PodID: model.PodID{
+				Namespace: "mockNamespace",
+				PodName:   "Pod1",
+			},
+		},
+		Memory:    model.ResourceAmount(int64(1024)),
+		Timestamp: timestamp,
+	}, info)
+}
+
+func TestNonOOMTerminationIgnored(t *testing.T) {
+	runningRestarted := `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    restartCount: 1
+    state:
+      running:
+        startedAt: 2018-02-23T13:38:50Z
+    lastState:
+      terminated:
+        finishedAt: 2018-02-23T13:38:48Z
+        reason: Error
+`
+	terminatedNonOOM := `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    state:
+      terminated:
+        finishedAt: 2018-02-23T13:38:48Z
+        reason: Error
+`
+	testCases := []struct {
+		desc       string
+		oldPodYaml string
+		newPodYaml string
+	}{
+		{
+			desc:       "Running -> Terminated with non-OOM reason",
+			oldPodYaml: runningPodYaml,
+			newPodYaml: terminatedNonOOM,
+		},
+		{
+			desc:       "Running -> Running with restart but non-OOM lastState",
+			oldPodYaml: runningPodYaml,
+			newPodYaml: runningRestarted,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			oldPod, err := newPod(tc.oldPodYaml)
+			assert.NoError(t, err)
+			newPod, err := newPod(tc.newPodYaml)
+			assert.NoError(t, err)
+			observer := NewObserver()
+			observer.OnUpdate(oldPod, newPod)
+			assert.Empty(t, observer.observedOomsChannel)
+		})
+	}
+}
+
+func TestOOMStateAfterTerminatedState(t *testing.T) {
+	p1, err := newPod(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: Pod1
+  namespace: mockNamespace
+spec:
+  containers:
+  - name: Name11
+    resources:
+      requests:
+        memory: "1024"
+status:
+  containerStatuses:
+  - name: Name11
+    state:
+      terminated:
+        finishedAt: 2018-02-23T13:38:48Z
+`)
+	assert.NoError(t, err)
+	p2, err := newPod(oomPodYaml)
+	assert.NoError(t, err)
+	observer := NewObserver()
 	observer.OnUpdate(p1, p2)
+
+	// No OOM event should be sent if previous state was also "terminated".
 	assert.Empty(t, observer.observedOomsChannel)
 }
 
