@@ -32,6 +32,7 @@ import (
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/features"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/utils/test"
 	"k8s.io/kubernetes/test/e2e/framework"
+	imageutils "k8s.io/kubernetes/test/utils/image"
 	podsecurity "k8s.io/pod-security-admission/api"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
@@ -438,7 +439,7 @@ var _ = FullVpaE2eDescribe("Pods under VPA with CPUStartupBoost", func() {
 				WithTargetRef(targetRef).
 				WithUpdateMode(vpa_types.UpdateModeInPlaceOrRecreate).
 				WithContainer(containerName).
-				WithCPUStartupBoost(vpa_types.FactorStartupBoostType, &factor, nil, 10).
+				WithContainerCPUStartupBoost(containerName, vpa_types.FactorStartupBoostType, &factor, nil, 10).
 				Get()
 
 			utils.InstallVPA(f, vpaCRD)
@@ -454,17 +455,63 @@ var _ = FullVpaE2eDescribe("Pods under VPA with CPUStartupBoost", func() {
 				f.ClientSet,
 				f.ScalesGetter)
 
-			// Pods should be created with boosted CPU (10m * 20 = 200m)
-			err := waitForResourceRequestInRangeInPods(
-				f, utils.PollTimeout, metav1.ListOptions{LabelSelector: "name=hamster"}, apiv1.ResourceCPU,
-				ParseQuantityOrDie("180m"), ParseQuantityOrDie("220m"))
+			ginkgo.By("Adding a second container to the deployment")
+			deployment, err := f.ClientSet.AppsV1().Deployments(ns).Get(context.TODO(), "hamster", metav1.GetOptions{})
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+			deployment.Spec.Template.Spec.Containers = append(deployment.Spec.Template.Spec.Containers, apiv1.Container{
+				Name:    "container2",
+				Image:   imageutils.GetE2EImage(imageutils.Agnhost),
+				Command: []string{"/agnhost", "pause"},
+				Resources: apiv1.ResourceRequirements{
+					Requests: apiv1.ResourceList{
+						apiv1.ResourceCPU: ParseQuantityOrDie("20m"),
+					},
+				},
+			})
+			_, err = f.ClientSet.AppsV1().Deployments(ns).Update(context.TODO(), deployment, metav1.UpdateOptions{})
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
+			// Wait for the new pods to roll out
+			err = waitForPodsMatch(f, utils.PollTimeout, metav1.ListOptions{LabelSelector: "name=hamster"},
+				func(pod apiv1.Pod) bool {
+					return len(pod.Spec.Containers) == 2
+				})
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+			ginkgo.By("Verifying only the targeted container is boosted")
+			err = waitForPodsMatch(f, utils.PollTimeout, metav1.ListOptions{LabelSelector: "name=hamster"},
+				func(pod apiv1.Pod) bool {
+					if len(pod.Spec.Containers) != 2 {
+						return false
+					}
+					cpu1, found1 := pod.Spec.Containers[0].Resources.Requests[apiv1.ResourceCPU]
+					cpu2, found2 := pod.Spec.Containers[1].Resources.Requests[apiv1.ResourceCPU]
+					// container 1 is boosted to 200m
+					lowQ := ParseQuantityOrDie(minimalCPULowerBound)
+					highQ := ParseQuantityOrDie(minimalCPUUpperBound)
+					isBoosted := found1 && cpu1.MilliValue() > 180 && cpu1.MilliValue() < 220
+					isNormalInRange := found2 && cpu2.MilliValue() >= lowQ.MilliValue() && cpu2.MilliValue() <= highQ.MilliValue()
+					return isBoosted && isNormalInRange
+				})
+			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+			ginkgo.By("Verifying pods are unboosted in-place")
 			// Pods should be scaled back down in-place after they become Ready and
 			// StartupBoost.CPU.DurationSeconds has elapsed
-			err = waitForResourceRequestInRangeInPods(
-				f, utils.PollTimeout, metav1.ListOptions{LabelSelector: "name=hamster"}, apiv1.ResourceCPU,
-				ParseQuantityOrDie(minimalCPULowerBound), ParseQuantityOrDie(minimalCPUUpperBound))
+			err = waitForPodsMatch(f, utils.PollTimeout, metav1.ListOptions{LabelSelector: "name=hamster"},
+				func(pod apiv1.Pod) bool {
+					if len(pod.Spec.Containers) != 2 {
+						return false
+					}
+					cpu1, found1 := pod.Spec.Containers[0].Resources.Requests[apiv1.ResourceCPU]
+					cpu2, found2 := pod.Spec.Containers[1].Resources.Requests[apiv1.ResourceCPU]
+					// container 1 goes down back to 10m
+					lowQ := ParseQuantityOrDie(minimalCPULowerBound)
+					highQ := ParseQuantityOrDie(minimalCPUUpperBound)
+					cpu1InRange := found1 && cpu1.MilliValue() >= lowQ.MilliValue() && cpu1.MilliValue() <= highQ.MilliValue()
+					cpu2InRange := found2 && cpu2.MilliValue() >= lowQ.MilliValue() && cpu2.MilliValue() <= highQ.MilliValue()
+					return cpu1InRange && cpu2InRange
+				})
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		})
 	})
